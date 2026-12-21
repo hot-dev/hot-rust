@@ -380,6 +380,16 @@ impl ApiError {
         }
     }
 
+    /// Generated event ID returned on uncertain publish failures so callers
+    /// can retry `POST /v1/events` idempotently, if present.
+    pub fn event_id(&self) -> Option<&str> {
+        self.error
+            .as_ref()
+            .and_then(|error| error.get("event_id"))
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+    }
+
     /// Names the needed key in `message` for a key-scope mismatch; the
     /// server's own message stays in `error`.
     pub(crate) fn with_request_path(mut self, path: &str) -> ApiError {
@@ -396,6 +406,15 @@ impl Error {
     pub fn required_scope(&self) -> Option<KeyScope> {
         match self {
             Error::Api(error) => error.required_scope(),
+            _ => None,
+        }
+    }
+
+    /// Generated event ID returned on an uncertain publish failure, if present.
+    /// See [`ApiError::event_id`].
+    pub fn event_id(&self) -> Option<&str> {
+        match self {
+            Error::Api(error) => error.event_id(),
             _ => None,
         }
     }
@@ -534,5 +553,41 @@ mod tests {
             parse_retry_after(None, &date_headers, 1_445_412_500),
             Some(0)
         );
+    }
+
+    #[test]
+    fn api_error_preserves_event_id_on_uncertain_publish() {
+        let headers = HeaderMap::new();
+        let body = json!({
+            "error": {
+                "code": "internal_error",
+                "message": "Event delivery could not be confirmed.",
+                "request_id": "req_456",
+                "event_id": "019d0000-0000-7000-8000-000000000001"
+            }
+        })
+        .to_string();
+        let api_err = parse_api_error(500, &body, &headers);
+        assert_eq!(
+            api_err.event_id(),
+            Some("019d0000-0000-7000-8000-000000000001")
+        );
+        let err = Error::Api(api_err);
+        assert_eq!(err.event_id(), Some("019d0000-0000-7000-8000-000000000001"));
+
+        let absent = parse_api_error(
+            500,
+            r#"{"error":{"code":"internal_error","message":"boom"}}"#,
+            &headers,
+        );
+        assert_eq!(absent.event_id(), None);
+
+        let blank = parse_api_error(
+            500,
+            r#"{"error":{"code":"internal_error","message":"boom","event_id":""}}"#,
+            &headers,
+        );
+        assert_eq!(blank.event_id(), None);
+        assert_eq!(Error::Timeout.event_id(), None);
     }
 }
