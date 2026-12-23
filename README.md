@@ -121,6 +121,34 @@ Run-result helpers follow handler retries: a run that fails with status
 per run, so chunks that arrive before `run:start` are still delivered, in
 order.
 
+`subscribe_with_event` sends its publishing request once: if the connection is
+lost before the server confirms the event, the event may already be published.
+To resend it after a lost connection, 408, 429 or 5xx, give the event an ID of
+your own (a UUID) and set `retry_publish`:
+
+```rust,no_run
+# async fn demo(client: hot_dev::HotClient) {
+use hot_dev::SubscribeWithEventOptions;
+
+let events = client.streams().subscribe_with_event(
+    serde_json::json!({
+        "event_type": "order:created",
+        "event_data": { "order": 42 },
+        "event_id": "0f8fad5b-d9cb-469f-a165-70867728950e", // new for each event
+    }),
+    SubscribeWithEventOptions { retry_publish: true, ..Default::default() },
+);
+# drop(events);
+# }
+```
+
+The server returns the first request's event and stream and publishes nothing
+new. A different event with the same ID fails with 409 `event_id_conflict`.
+
+**Do not set `retry_publish` against Hot 3.0.27 or older.** Those servers ignore
+`event_id` on this request, so a resend can publish the event twice. On 3.0.27,
+`events().publish` does honor it.
+
 ## Errors
 
 Non-2xx API responses return `Error::Api(ApiError)` with structured fields:
@@ -153,6 +181,10 @@ as-is. Each JSON request and retry sleep is bounded by the builder's `timeout`
 (default 60 seconds). Raw requests (uploads and downloads) are never retried;
 streaming helpers reconnect as described under [Reconnects](#reconnects).
 
+Hot servers newer than 3.0.27 reject input that older ones ignored: an unknown
+field when creating or changing a session, service key or API key is a 422, and
+an unknown `status`, `type` or `time_range` in `runs().list` is a 400.
+
 ## Resources
 
 `HotClient` mirrors the Hot API v1 resources (plus the unauthenticated health
@@ -161,16 +193,16 @@ check):
 - `client.status()` — public server health check (`GET /status`, sent without an `Authorization` header)
 - `client.events()` — publish (supports caller-supplied `event_id` UUIDv7 for idempotent publish, returning `409 event_id_conflict` on payload mismatch and auto-retrying `503 event_publish_in_progress`), list, get, inspect event runs (`get_runs` / `get_runs_with_query`), and call Hot functions with `call_hot(fn, args, opts)`
 - `client.streams()` — subscribe to run and task updates, wait for run results, and publish events atomically (reconnects automatically across the 5-minute SSE timeout; set `reconnect: false` to opt out)
-- `client.runs()` — list (supports filters such as `status`, `run_type`, `event_id`, `project_id`, `stream_id`, `origin_run_id`, `created_after`, `created_before`, `limit`, and `offset`), inspect, subscribe to, and wait for durable runs
+- `client.runs()` — list (filter by `status`, `type`, `time_range`, `project_id`, `stream_id`, `function`, `limit`, and `offset`), inspect, subscribe to, and wait for durable runs
 - `client.tasks()` — get, subscribe to, and wait for durable background tasks
 - `client.files()` — upload, download, list, and delete files (including multipart uploads)
 - `client.blobs()` — download large payloads spilled to blob storage by `blob_ref_id` (environment API key)
 - `client.projects()` — create, list, update, activate, deactivate, and delete projects
-- `client.builds()` — upload, download, deploy, and look up live/deployed builds
+- `client.builds()` — upload (the hash is the file's SHA-256 or the bundle's manifest hash), download, deploy, and look up live/deployed builds
 - `client.context()` — manage encrypted project context variables
 - `client.domains()` — register, verify, list, and delete custom domains
 - `client.sessions()` — create and revoke scoped sessions
-- `client.service_keys()` — create and revoke scoped service keys
+- `client.service_keys()` — create and revoke scoped service keys; an update changes `metadata` only (null clears it)
 - `client.org()` — view usage and limits
 - `client.env()` — read environment info, subscribe to environment events, and purge call traces
 - `client.orgs()` and `client.api_keys()` — sub-organizations, environments, and API keys, with an org API key (see [Org API keys](#org-api-keys))
