@@ -157,6 +157,141 @@ async fn subscribe_with_event_errors_when_no_event_published() {
     );
 }
 
+const PUBLISH_PATH: &str = "/v1/streams/subscribe-with-event";
+const STOP: &str = r#"{"type":"run:stop","run":{"run_id":"r1","event_id":"e1","result":"done"}}"#;
+
+/// Answers the publishing request with each response in turn, then subscribes
+/// with an `event_id`. Returns the outcome and the bodies the server received.
+async fn publish_through(
+    responses: Vec<ResponseTemplate>,
+    options: SubscribeWithEventOptions,
+) -> (Result<Vec<String>, Error>, Vec<serde_json::Value>) {
+    let server = MockServer::start().await;
+    for response in responses {
+        Mock::given(method("POST"))
+            .and(path(PUBLISH_PATH))
+            .respond_with(response)
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+    }
+    let mut stream = client_for(&server).streams().subscribe_with_event(
+        json!({ "event_type": "x", "event_data": { "n": 1 }, "event_id": EVENT_ID }),
+        options,
+    );
+    let mut types = Vec::new();
+    let mut outcome = Ok(());
+    while let Some(event) = stream.next().await {
+        match event {
+            Ok(event) => types.push(event.event_type().to_string()),
+            Err(error) => outcome = Err(error),
+        }
+    }
+    let bodies = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|request| request.body_json().unwrap())
+        .collect();
+    (outcome.map(|()| types), bodies)
+}
+
+const EVENT_ID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+
+fn retry_publish() -> SubscribeWithEventOptions {
+    SubscribeWithEventOptions {
+        retry_publish: true,
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn retry_publish_resends_the_same_event_until_it_is_confirmed() {
+    let (events, bodies) = publish_through(
+        vec![
+            error_response(500),
+            sse_response(&[]),
+            sse_response(&[PUBLISHED, STOP]),
+        ],
+        retry_publish(),
+    )
+    .await;
+    assert_eq!(events.unwrap(), vec!["event:published", "run:stop"]);
+    assert_eq!(bodies.len(), 3);
+    assert!(bodies.iter().all(|body| body == &bodies[0]));
+    assert_eq!(bodies[0]["event_id"], EVENT_ID);
+}
+
+#[tokio::test]
+async fn retry_publish_survives_a_lost_connection() {
+    // Accepts the first request, then closes without answering.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let served = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut buffer = [0u8; 4096];
+        let (mut first, _) = listener.accept().await.unwrap();
+        let _ = first.read(&mut buffer).await.unwrap();
+        drop(first);
+        let (mut second, _) = listener.accept().await.unwrap();
+        let _ = second.read(&mut buffer).await.unwrap();
+        let body = format!("data: {PUBLISHED}\n\ndata: {STOP}\n\n");
+        let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n";
+        let response = format!("{head}content-length: {}\r\n\r\n{body}", body.len());
+        second.write_all(response.as_bytes()).await.unwrap();
+    });
+    let client = HotClient::builder("test-token")
+        .base_url(format!("http://{address}"))
+        .build();
+    let events: Vec<_> = client
+        .streams()
+        .subscribe_with_event(
+            json!({ "event_type": "x", "event_id": EVENT_ID }),
+            retry_publish(),
+        )
+        .collect()
+        .await;
+    assert!(events.iter().all(Result::is_ok), "{events:?}");
+    assert_eq!(events.len(), 2);
+    served.await.unwrap();
+}
+
+#[tokio::test]
+async fn retry_publish_stops_on_a_conflict_and_at_max_attempts() {
+    let (outcome, bodies) = publish_through(vec![error_response(409)], retry_publish()).await;
+    assert!(matches!(outcome, Err(Error::Api(error)) if error.status_code == 409));
+    assert_eq!(bodies.len(), 1);
+
+    let options = SubscribeWithEventOptions {
+        max_attempts: 1,
+        ..retry_publish()
+    };
+    let (outcome, bodies) =
+        publish_through(vec![error_response(500), error_response(500)], options).await;
+    assert!(matches!(outcome, Err(Error::Api(error)) if error.status_code == 500));
+    assert_eq!(bodies.len(), 2);
+}
+
+#[tokio::test]
+async fn publishing_is_not_resent_by_default() {
+    let (outcome, bodies) = publish_through(
+        vec![error_response(500), sse_response(&[PUBLISHED, STOP])],
+        SubscribeWithEventOptions::default(),
+    )
+    .await;
+    assert!(outcome.is_err());
+    assert_eq!(bodies.len(), 1);
+}
+
+#[tokio::test]
+async fn retry_publish_needs_an_event_id() {
+    let server = MockServer::start().await;
+    let error = collect_events(&server, retry_publish()).await.unwrap_err();
+    assert!(error.to_string().contains("event_id"), "{error}");
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn subscribe_post_uses_post_stream_endpoint() {
     let server = MockServer::start().await;

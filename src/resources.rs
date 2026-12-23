@@ -69,6 +69,16 @@ pub struct SubscribeWithEventOptions {
     /// Caps consecutive failed reconnects. A connection that delivers events
     /// resets the count, so routine 5-minute rollovers never use it up.
     pub max_attempts: u32,
+    /// Also sends the publishing request again when it fails before the server
+    /// confirms the event: a lost connection, 408, 429, or any 5xx. Off by
+    /// default, because the event may already be published.
+    ///
+    /// Needs an `event_id` in the body, which makes the server return the
+    /// first request's event instead of publishing another; without one the
+    /// stream yields [`Error::Protocol`]. **Hot 3.0.27 and older ignore
+    /// `event_id` on this request, so there a resend can publish the event
+    /// twice.** Has no effect when `reconnect` is false.
+    pub retry_publish: bool,
 }
 
 impl Default for SubscribeWithEventOptions {
@@ -77,6 +87,7 @@ impl Default for SubscribeWithEventOptions {
             project: None,
             reconnect: true,
             max_attempts: 5,
+            retry_publish: false,
         }
     }
 }
@@ -176,7 +187,9 @@ pub struct BuildUpload {
     pub content: Vec<u8>,
     /// Names the multipart file part. Defaults to "build".
     pub filename: Option<String>,
-    /// The build content hash.
+    /// The file's SHA-256 in hex, with or without a `sha256:` prefix, or the
+    /// hash recorded in the bundle's manifest. Any other value fails with 400
+    /// `build_hash_mismatch`; Hot 3.0.27 and older do not check it.
     pub hash: String,
     /// Optionally pins the build id.
     pub build_id: Option<String>,
@@ -379,7 +392,8 @@ impl RunsResource {
             .await
     }
 
-    /// Returns aggregate run statistics.
+    /// Returns run counts: `total_runs` and one per status. Hot 3.0.27 and
+    /// older leave out `pending_retry`.
     pub async fn stats(&self) -> Result<JsonObject> {
         let envelope = self
             .transport
@@ -550,7 +564,8 @@ impl StreamsResource {
     /// reconnect with jittered backoff; permanent 4xx errors end the stream.
     /// Replayed run:start and terminal events are deduped by run_id;
     /// stream:data chunks are not replayed and may be lost across the
-    /// disconnect window.
+    /// disconnect window. The publishing request itself is sent once, unless
+    /// [`SubscribeWithEventOptions::retry_publish`] is set.
     pub fn subscribe_with_event(
         &self,
         body: impl Serialize,
@@ -560,6 +575,11 @@ impl StreamsResource {
             Ok(body) => body,
             Err(error) => return error_stream(Error::Json(error)),
         };
+        if opts.retry_publish && matches!(body.get("event_id"), None | Some(Value::Null)) {
+            return error_stream(Error::Protocol(
+                "retry_publish needs an event_id in the subscribe_with_event body".to_string(),
+            ));
+        }
         let transport = self.transport.clone();
         let query = project_query(opts.project.as_deref());
 
@@ -690,12 +710,18 @@ impl StreamsResource {
                 }
 
                 // Publishing again would duplicate the event, so only a
-                // connection that confirmed the publish is resumed.
+                // connection that confirmed the publish is resumed, unless the
+                // caller opted in with an event_id.
                 if stream_id.is_none() {
-                    yield Err(ended_with.unwrap_or_else(|| Error::Protocol(
+                    let error = ended_with.unwrap_or_else(|| Error::Protocol(
                         "stream ended before event:published was received".to_string(),
-                    )));
-                    return;
+                    ));
+                    if !opts.retry_publish {
+                        yield Err(error);
+                        return;
+                    }
+                    ended_with = Some(error);
+                    progress = Progress::Nothing;
                 }
                 let next = reconnect
                     .next(
@@ -1323,7 +1349,9 @@ impl ServiceKeysResource {
         Ok(data_object(envelope))
     }
 
-    /// Patches a service key.
+    /// Replaces a service key's `metadata`, the only field that can change.
+    /// Leave `metadata` out to keep it, or send `null` to clear it. Hot 3.0.27
+    /// and older clear it in both cases.
     pub async fn update(&self, service_key_id: &str, body: impl Serialize) -> Result<JsonObject> {
         let path = format!("/service-keys/{}", enc_segment(service_key_id)?);
         let envelope = self
