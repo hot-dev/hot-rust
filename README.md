@@ -193,7 +193,7 @@ check):
 - `client.status()` — public server health check (`GET /status`, sent without an `Authorization` header)
 - `client.events()` — publish (supports caller-supplied `event_id` UUIDv7 for idempotent publish, returning `409 event_id_conflict` on payload mismatch and auto-retrying `503 event_publish_in_progress`), list, get, inspect event runs (`get_runs` / `get_runs_with_query`), and call Hot functions with `call_hot(fn, args, opts)`
 - `client.streams()` — subscribe to run and task updates, wait for run results, and publish events atomically (reconnects automatically across the 5-minute SSE timeout; set `reconnect: false` to opt out)
-- `client.runs()` — list (filter by `status`, `type`, `time_range`, `project_id`, `stream_id`, `function`, `limit`, and `offset`), inspect, subscribe to, and wait for durable runs
+- `client.runs()` — list (filter by `status`, `type`, `time_range`, `project_id`, `stream_id`, `function`, `limit`, and `offset`), inspect, cancel (`cancel(run_id, reason)`, Hot 3.0.30+), subscribe to, and wait for durable runs
 - `client.tasks()` — get, subscribe to, and wait for durable background tasks
 - `client.files()` — upload, download, list, and delete files (including multipart uploads)
 - `client.blobs()` — download large payloads spilled to blob storage by `blob_ref_id` (environment API key)
