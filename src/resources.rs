@@ -412,6 +412,28 @@ impl RunsResource {
         Ok(data_object(envelope))
     }
 
+    /// Asks for a run to stop and returns the run as it is now. `reason` (at
+    /// most 500 characters) becomes part of the run's result.
+    ///
+    /// A running one stops shortly after, so the returned `status` is usually
+    /// still `running`; [`RunsResource::wait`] returns
+    /// [`Error::RunWaitFailed`] once it is `cancelled`. One that waits for its
+    /// next retry is cancelled at once. A run that has already ended returns
+    /// [`Error::Api`] with status 409 and code `run_not_active`. Needs Hot
+    /// 3.0.30 or newer.
+    pub async fn cancel(&self, run_id: &str, reason: Option<&str>) -> Result<JsonObject> {
+        let path = format!("/runs/{}/cancel", enc_segment(run_id)?);
+        let body = match reason {
+            Some(reason) => json!({ "reason": reason }),
+            None => json!({}),
+        };
+        let envelope = self
+            .transport
+            .request_json(Method::POST, &path, Some(&body), &[])
+            .await?;
+        Ok(data_object(envelope))
+    }
+
     /// Deletes a run's call traces. Returns `calls_deleted`,
     /// `blob_refs_released`, and `complete` (false when the server stopped at
     /// its time limit; call again).

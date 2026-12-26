@@ -40,7 +40,7 @@ src/
   error.rs        — Error, ApiError, KeyScope
   sse.rs          — streaming UTF-8 and WHATWG SSE block decoder
   resources.rs    — blobs, builds, context, domains, env, events, files, org, orgs, api_keys,
-                    projects, runs, service_keys, sessions, streams, tasks (16 namespaces, 85 operations)
+                    projects, runs, service_keys, sessions, streams, tasks (16 namespaces, 86 operations)
   streaming.rs    — EventStream, StreamEventExt, Reconnect, RunTracker, durable wait helpers
 ```
 
@@ -69,7 +69,7 @@ Behavioral contract to preserve:
   mapping, retry-after) and streamed SSE bodies (reconnect behavior — mirror
   `test_reconnect.py` / `reconnect.test.ts` cases).
 - **OpenAPI coverage**: check in `tests/fixtures/openapi-operations.json`
-  (currently 85 operations from `http://localhost:4681/openapi.json`). Coverage
+  (currently 86 operations from `http://localhost:4681/openapi.json`). Coverage
   test asserts every operation maps to an SDK method.
 - **Live smoke test** (optional, `#[ignore]`-gated): run against a local
   `hot dev` server, same as manual verification for the other SDKs.

@@ -132,6 +132,7 @@ fn coverage() -> BTreeMap<&'static str, &'static str> {
         ("GET /v1/runs/stats", "runs.stats"),
         ("GET /v1/runs/{run_id}", "runs.get"),
         ("GET /v1/runs/{run_id}/subscribe", "runs.subscribe"),
+        ("POST /v1/runs/{run_id}/cancel", "runs.cancel"),
         ("GET /v1/tasks/{task_id}", "tasks.get"),
         ("GET /v1/tasks/{task_id}/subscribe", "tasks.subscribe"),
         ("POST /v1/events", "events.publish"),
@@ -266,6 +267,7 @@ async fn method_exists(client: hot_dev::HotClient) -> hot_dev::Result<()> {
     let _ = client.runs().list(q).await?;
     let _ = client.runs().stats().await?;
     let _ = client.runs().get("r").await?;
+    let _ = client.runs().cancel("r", None).await?;
 
     let _ = client.events().publish(body.clone()).await?;
     let _ = client

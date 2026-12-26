@@ -248,3 +248,49 @@ async fn retried_handler_reports_the_retry_result() {
     assert_eq!(last.event_type(), "run:stop", "{last:?}");
     assert_eq!(last.run().unwrap()["result"]["recovered"], true);
 }
+
+#[tokio::test]
+#[ignore = "requires a running hot dev (integration/run.sh)"]
+async fn cancel_run() {
+    let client = client();
+    let mut events = client.streams().subscribe_with_event(
+        json!({ "event_type": "sdk:slow", "event_data": {} }),
+        SubscribeWithEventOptions::default(),
+    );
+    let mut run_id = None;
+    while let Some(event) = events.next().await {
+        let event = event.unwrap();
+        if event.event_type() == "run:start" {
+            run_id = event.run_id().map(str::to_string);
+            break;
+        }
+    }
+    let run_id = run_id.expect("no run:start observed");
+
+    let asked = client
+        .runs()
+        .cancel(&run_id, Some("sdk fixture cancel"))
+        .await
+        .unwrap();
+    assert_eq!(asked["run_id"], run_id.as_str());
+    let ended = client
+        .runs()
+        .wait(&run_id, RunWaitOptions::default())
+        .await
+        .unwrap_err();
+    let Error::RunWaitFailed { run, .. } = ended else {
+        panic!("expected a cancelled run, got {ended:?}");
+    };
+    assert_eq!(run["status"], "cancelled");
+    assert!(
+        run["result"].to_string().contains("sdk fixture cancel"),
+        "run = {run:?}"
+    );
+
+    let refused = client.runs().cancel(&run_id, None).await.unwrap_err();
+    assert!(matches!(
+        refused,
+        Error::Api(refused)
+            if refused.status_code == 409 && refused.code.as_deref() == Some("run_not_active")
+    ));
+}
