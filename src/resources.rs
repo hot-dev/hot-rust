@@ -597,7 +597,12 @@ impl StreamsResource {
             Ok(body) => body,
             Err(error) => return error_stream(Error::Json(error)),
         };
-        if opts.retry_publish && matches!(body.get("event_id"), None | Some(Value::Null)) {
+        let has_event_id = match body.get("event_id") {
+            None | Some(Value::Null) => false,
+            Some(Value::String(id)) => !id.is_empty(),
+            Some(_) => true,
+        };
+        if opts.retry_publish && !has_event_id {
             return error_stream(Error::Protocol(
                 "retry_publish needs an event_id in the subscribe_with_event body".to_string(),
             ));

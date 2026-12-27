@@ -289,6 +289,21 @@ async fn retry_publish_needs_an_event_id() {
     let server = MockServer::start().await;
     let error = collect_events(&server, retry_publish()).await.unwrap_err();
     assert!(error.to_string().contains("event_id"), "{error}");
+    for event_id in [json!(null), json!("")] {
+        let events: Vec<_> = HotClient::builder("test-token")
+            .base_url(server.uri())
+            .build()
+            .streams()
+            .subscribe_with_event(
+                json!({ "event_type": "x", "event_id": event_id }),
+                retry_publish(),
+            )
+            .collect()
+            .await;
+        let error = events[0].as_ref().unwrap_err();
+        assert!(error.to_string().contains("event_id"), "{error}");
+        assert_eq!(events.len(), 1);
+    }
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 
